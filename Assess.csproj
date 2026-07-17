@@ -23,6 +23,28 @@
     <Compile Remove="Reference\**" />
   </ItemGroup>
 
+  <!--
+    Deploy ONLY the assembly to the game.
+
+    The build package copies every loose file it finds beside the project into
+    BepInEx/plugins — README, manifest.json, LICENSE, the full-size store icons, even
+    .gitignore. BepInEx loads the assembly and reads none of the rest, so that is ~99% of the
+    bytes on disk for zero function: across the suite it was 66 MB of plugins folder holding
+    374 KB of actual mod. It also makes a build impossible to hand to a friend without
+    explaining which files matter.
+
+    Filtering the final item list (rather than tagging each file) keeps this correct no matter
+    where a file picked up its copy metadata, and no matter what lands next to the project
+    later. Every mod here builds a single .dll and nothing else — verified — so there is
+    nothing else to keep. Thunderstore and NexusMods packages are unaffected: pack-dists.ps1
+    assembles those from the project folder, not from this output.
+  -->
+  <Target Name="DeployDllOnly" AfterTargets="GetCopyToPluginOutputItems">
+    <ItemGroup>
+      <CopyToPluginOutputItems Remove="@(CopyToPluginOutputItems)" Condition="'%(Extension)' != '.dll'" />
+    </ItemGroup>
+  </Target>
+
   <!-- Package References -->
   <ItemGroup>
     <PackageReference Include="BepInEx.Analyzers" Version="1.*" PrivateAssets="all"/>
