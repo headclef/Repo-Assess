@@ -1,0 +1,9 @@
+{
+    "name": "Assess",
+    "version_number": "1.0.0",
+    "website_url": "https://github.com/headclef/Repo-Assess",
+    "description": "See what your hits actually do: floating damage numbers and enemy health bars, accurate even as a co-op client, in R.E.P.O.",
+    "dependencies": [
+        "BepInEx-BepInExPack-5.4.2100"
+    ]
+}

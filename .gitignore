@@ -1,0 +1,30 @@
+# Binaries
+**/bin/
+**/obj/
+**/Reference/
+
+# BepInEx
+**/bepinex/
+
+# IDE
+.vs/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+*.DS_Store
+
+# NuGet
+*.nupkg
+project.lock.json
+
+# Misc
+*.log
+
+# Artwork: only the icons the package ships belong in the repo. The full-size master
+# lives in .claude/images/. Anything else png is a working file — keep it out, so a
+# stray `git add -A` cannot sweep a multi-megabyte duplicate into history.
+*.png
+!icon.png
+!icon *.png
