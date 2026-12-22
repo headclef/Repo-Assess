@@ -39,12 +39,14 @@ internal sealed class AssessHud : MonoBehaviour
     {
         if (!Assess.ShowDamageNumbers.Value || amount <= 0 || health == null) return;
 
-        Vector3 pos = AnchorOf(health);
+        // Start the number at the head, the same anchor the bar uses, so it never spawns inside
+        // the body and stays consistent with the bar the player is reading.
+        Vector3 pos = HeadOf(health);
         if (pos == Vector3.zero) return;
 
         _popups.Add(new Popup
         {
-            World = pos + Vector3.up * 0.4f,
+            World = pos,
             Amount = amount,
             Killed = killed,
             Born = Time.unscaledTime
@@ -57,6 +59,50 @@ internal sealed class AssessHud : MonoBehaviour
         if (enemy == null) return Vector3.zero;
         if (enemy.CenterTransform != null) return enemy.CenterTransform.position;
         return health.transform.position;
+    }
+
+    /// <summary>
+    /// The world point just above the enemy's head, so a bar or number drawn there clears the
+    /// body instead of sitting inside it.
+    ///
+    /// The horizontal position (x / z) always comes from <c>CenterTransform</c>, which is
+    /// reliable. Only the HEIGHT is taken from the enemy's mesh bounds, so the marker scales with
+    /// the creature — a fixed offset would sink into a tall enemy and float over a short one.
+    /// Renderers whose bounds sit far from the centre are ignored and the height is clamped to a
+    /// sane range: a single stray or uninitialised renderer (bounds near the world origin) would
+    /// otherwise drag the union box across the map and throw the marker into a screen corner,
+    /// which is exactly what it did before this guard.
+    /// </summary>
+    private static Vector3 HeadOf(EnemyHealth health)
+    {
+        Vector3 centre = AnchorOf(health);
+        if (centre == Vector3.zero) return centre;
+
+        float height = 1.0f;   // fallback clearance above the centre (skinned-mesh enemies land here)
+
+        var rends = health.renderers;
+        if (rends != null)
+        {
+            bool has = false;
+            Bounds b = default;
+            foreach (var r in rends)
+            {
+                if (r == null || !r.enabled) continue;
+
+                // Reject anything whose bounds are more than 5 m from the enemy horizontally —
+                // that is not part of this creature, it is a stray/degenerate renderer.
+                Vector3 rc = r.bounds.center;
+                if (new Vector2(rc.x - centre.x, rc.z - centre.z).sqrMagnitude > 25f) continue;
+
+                if (!has) { b = r.bounds; has = true; }
+                else b.Encapsulate(r.bounds);
+            }
+
+            if (has)
+                height = Mathf.Clamp(b.max.y - centre.y, 0.3f, 4f);
+        }
+
+        return new Vector3(centre.x, centre.y + height + 0.25f, centre.z);
     }
 
     private void Update()
@@ -74,12 +120,37 @@ internal sealed class AssessHud : MonoBehaviour
     {
         if (!SemiFunc.RunIsLevel()) return;
 
-        var cam = Camera.main;
+        var cam = CameraUtils.Instance != null ? CameraUtils.Instance.MainCamera : Camera.main;
         if (cam == null) return;
 
         EnsureStyles();
         DrawBars(cam);
         DrawPopups(cam);
+    }
+
+    /// <summary>
+    /// Project a world point to on-screen pixels, IMGUI-style (origin top-left).
+    ///
+    /// R.E.P.O. renders the world into a RenderTexture whose size is not the window size, so
+    /// <c>WorldToScreenPoint</c> returns coordinates in that texture's space. Drawing them as if
+    /// they were window pixels puts everything down and to the left of where it belongs. The
+    /// game's own <c>SemiFunc.OnScreen</c> corrects for this the same way: scale x and y by
+    /// window / texture before use. <c>outBehind</c> is set when the point is behind the camera.
+    /// </summary>
+    private static Vector2 WorldToScreen(Camera cam, Vector3 world, out bool behind)
+    {
+        Vector3 p = cam.WorldToScreenPoint(world);
+        behind = p.z <= 0f;
+
+        var rt = RenderTextureMain.instance;
+        if (rt != null && rt.textureWidth > 0f && rt.textureHeight > 0f)
+        {
+            p.x *= Screen.width / rt.textureWidth;
+            p.y *= Screen.height / rt.textureHeight;
+        }
+
+        // WorldToScreenPoint has y=0 at the bottom; IMGUI has it at the top.
+        return new Vector2(p.x, Screen.height - p.y);
     }
 
     // ══════════════════════ Health bars ══════════════════════
@@ -100,7 +171,7 @@ internal sealed class AssessHud : MonoBehaviour
         // than every one that happens to be roughly ahead — otherwise a crowd all light up.
         EnemyHealth? hovered = null;
         float hoveredScore = float.MaxValue;
-        Vector3 screenCentre = new(Screen.width * 0.5f, Screen.height * 0.5f, 0f);
+        Vector2 screenCentre = new(Screen.width * 0.5f, Screen.height * 0.5f);
 
         foreach (var parent in director.enemiesSpawned)
         {
@@ -119,18 +190,18 @@ internal sealed class AssessHud : MonoBehaviour
             float dist = Vector3.Distance(eye, world);
             if (dist > maxDist) continue;
 
-            Vector3 screen = cam.WorldToScreenPoint(world);
-            if (screen.z <= 0f) continue;   // behind us
+            Vector2 screen = WorldToScreen(cam, world, out bool behind);
+            if (behind) continue;
 
             if (Assess.RequireLineOfSight.Value && !CanSee(eye, world)) continue;
 
             if (always)
             {
-                DrawBar(health, screen, current);
+                DrawBar(cam, health, current);
                 continue;
             }
 
-            float score = Vector2.Distance(new Vector2(screen.x, screen.y), screenCentre);
+            float score = Vector2.Distance(screen, screenCentre);
             if (score < hoveredScore && score < Screen.height * 0.18f)
             {
                 hoveredScore = score;
@@ -139,10 +210,7 @@ internal sealed class AssessHud : MonoBehaviour
         }
 
         if (!always && hovered != null)
-        {
-            Vector3 screen = cam.WorldToScreenPoint(AnchorOf(hovered));
-            DrawBar(hovered, screen, EnemyTracker.Current(hovered));
-        }
+            DrawBar(cam, hovered, EnemyTracker.Current(hovered));
     }
 
     /// <summary>
@@ -158,17 +226,23 @@ internal sealed class AssessHud : MonoBehaviour
             LayerMask.GetMask("Default"), QueryTriggerInteraction.Ignore);
     }
 
-    private void DrawBar(EnemyHealth health, Vector3 screen, int current)
+    private void DrawBar(Camera cam, EnemyHealth health, int current)
     {
         int max = EnemyTracker.Max(health);
         if (max <= 0) return;
+
+        Vector3 head = HeadOf(health);
+        if (head == Vector3.zero) return;
+        Vector2 screen = WorldToScreen(cam, head, out bool behind);
+        if (behind) return;
 
         float frac = Mathf.Clamp01(current / (float)max);
 
         const float w = 84f;
         const float h = 7f;
         float x = screen.x - w * 0.5f;
-        float y = Screen.height - screen.y - 34f;
+        // The projected point is the head; sit the bar just above it, with room for the number.
+        float y = screen.y - h - (Assess.ShowHealthNumbers.Value ? 18f : 4f);
 
         // Backdrop, then fill. Green through amber to red — the colour is the reading you take
         // at a glance, before you have read the number.
@@ -194,8 +268,8 @@ internal sealed class AssessHud : MonoBehaviour
             float age = (now - p.Born) / Mathf.Max(life, 0.01f);
             if (age >= 1f) continue;
 
-            Vector3 screen = cam.WorldToScreenPoint(p.World + Vector3.up * (age * 0.9f));
-            if (screen.z <= 0f) continue;
+            Vector2 screen = WorldToScreen(cam, p.World + Vector3.up * (age * 0.9f), out bool behind);
+            if (behind) continue;
 
             // Fade out over the back half only, so the number is solid while it is worth reading.
             float alpha = age < 0.5f ? 1f : 1f - (age - 0.5f) * 2f;
@@ -205,7 +279,7 @@ internal sealed class AssessHud : MonoBehaviour
             var prev = GUI.color;
             GUI.color = colour;
             string text = p.Killed ? $"{p.Amount} ☠" : p.Amount.ToString();
-            GUI.Label(new Rect(screen.x - 60f, Screen.height - screen.y - 12f, 120f, 24f), text, _damageStyle);
+            GUI.Label(new Rect(screen.x - 60f, screen.y - 12f, 120f, 24f), text, _damageStyle);
             GUI.color = prev;
         }
     }
